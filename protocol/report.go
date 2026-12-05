@@ -309,10 +309,18 @@ type ClientCounters struct {
 	Present   bool  `json:"present"`
 	UpBytes   int64 `json:"up_bytes"`
 	DownBytes int64 `json:"down_bytes"`
-	// CounterEpoch changes when the local counter restarts. PSP CARRIES THE
-	// BASELINE FORWARD on a change rather than reading the drop as usage — the
-	// distinction between a reset and a reduction, which a bare monotonic
-	// check cannot make.
+	// CounterEpoch changes when the node's counter for this row restarts from
+	// zero: the node lost its state, or the row was removed and created again.
+	// A RESTART OF THE PROXY CORE IS NOT SUCH A CHANGE. The core counts from
+	// zero in every process, and the node adds what each process counted to
+	// the row's own counter, so UpBytes and DownBytes keep growing under one
+	// epoch across core restarts. An agent that reported the core's raw sample
+	// under a new epoch per core process predates this rule; PSP cannot tell
+	// how much such an agent's new epoch already counted.
+	//
+	// PSP CARRIES THE BASELINE FORWARD on a change rather than reading the
+	// drop as usage — the distinction between a reset and a reduction, which a
+	// bare monotonic check cannot make.
 	CounterEpoch uint64    `json:"counter_epoch"`
 	Gate         GateState `json:"gate"`
 	// LiveIPs is the current source-IP set for this credential row. Counts alone
@@ -323,7 +331,9 @@ type ClientCounters struct {
 
 // ListenerCounters is one listener's cumulative traffic observation. Present
 // distinguishes an idle listener from a missing one, and CounterEpoch makes a
-// local core reset explicit rather than relying on a counter decrease guess.
+// restart of the node's counter explicit rather than relying on a counter
+// decrease guess. It follows the rule on ClientCounters.CounterEpoch: a restart
+// of the proxy core does not change it.
 type ListenerCounters struct {
 	Key          ListenerKey `json:"key"`
 	Present      bool        `json:"present"`

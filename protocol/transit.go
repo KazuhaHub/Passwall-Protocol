@@ -112,7 +112,10 @@ type Forward struct {
 
 // ForwardCounters is one forward's cumulative traffic. Like ListenerCounters it
 // is a full-report enumeration: Present distinguishes an idle forward from a
-// missing one, and CounterEpoch marks a local counter reset.
+// missing one, and CounterEpoch marks a local counter reset. Unlike a
+// listener's, a forward's counter is the proxy core's own: it starts from zero
+// with every core process and CounterEpoch changes with it, and PSP books a new
+// epoch's value in full. LinkCounters follow the same rule.
 //
 // This is transit traffic, not anyone's usage. The landing counts the same
 // bytes against the user; booking these as well would charge them twice.
