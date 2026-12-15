@@ -210,8 +210,8 @@ jobs:
 
       # THE FLOOR IS NOT WHAT SHIPS. setup-go installs exactly the go line,
       # 1.26.0, which proves the line is honest, but neither consumer builds
-      # this code with it: PSP's go.mod names toolchain go1.27.1, and PN's names
-      # go1.26.8. The golden digests, canonical encodings and canonical-address
+      # this code with it: PSP's go.mod names toolchain go1.27.5, and PN's names
+      # go1.26.12. The golden digests, canonical encodings and canonical-address
       # checks here rest on encoding/json, crypto/sha256 and net/netip. A change
       # there would first show as a PSP or PN failure, far from its cause. So
       # the suite runs again under each consumer's toolchain. Both consumers
@@ -229,7 +229,7 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          for toolchain in go1.27.1 go1.26.8; do
+          for toolchain in go1.27.5 go1.26.12; do
             GOTOOLCHAIN=$toolchain go version
             GOTOOLCHAIN=$toolchain GOWORK=off go test -count=1 ./...
           done
