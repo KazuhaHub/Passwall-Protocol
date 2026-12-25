@@ -49,6 +49,21 @@ const CapabilityDestinationGroups = "policy.destination.groups.v1"
 // not an upgrade capability.
 const CapabilityDestinationResolve = "policy.destination.resolve.v1"
 
+// CapabilitySourceCountries says the agent enforces DestinationPolicy.Countries,
+// DestinationRule.SourceCountries and DestinationRule.SourceNot on EVERY engine
+// it runs: an agent that declares it applies them on Xray and on sing-box alike,
+// or refuses the policy.
+//
+// IT GATES SENDING, AND THE GATE IS MANDATORY. An agent ignores a field it does
+// not know, so an agent without this capability would read a country rule as an
+// s rule with no source, and a negated CIDR rule as the plain one, which refuses
+// exactly the sources the operator meant to admit. ValidateDestinationPolicy
+// cannot see capabilities.
+//
+// It is meaningful only alongside CapabilityDestinationPolicy, and like it it is
+// not an upgrade capability.
+const CapabilitySourceCountries = "policy.source.countries.v1"
+
 // ResolveMode is whether the core resolves a hostname before it tries the IP
 // rules (CIDRs, Private) on it.
 //
@@ -132,10 +147,17 @@ type DestinationPolicy struct {
 	// receives it. False is the absence of the field, so the digest of every
 	// policy that does not ask for it is unchanged.
 	AuditEgress bool `json:"audit_egress,omitempty"`
+	// Countries is the address table the rules' SourceCountries name, sorted by
+	// Code. It lives on the policy and not on a rule so that a country travels
+	// once however many rules name it. It holds exactly the codes the rules
+	// use: an unused one would only spend the size bound and move the digest.
+	// Send it only to an agent that declared CapabilitySourceCountries.
+	Countries []CountryRanges `json:"countries,omitempty"`
 }
 
 // DestinationRule is one rule. Fields are ANDed; within a group that has
-// several alternatives (SourceCIDRs, or Domains/CIDRs/Private) they are ORed.
+// several alternatives (SourceCountries/SourceCIDRs, or Domains/CIDRs/Private)
+// they are ORed.
 type DestinationRule struct {
 	// ID is p<id>[x<k>], g<gid>[x<k>] or s<n>; see rulePhase for what the
 	// prefix means for evaluation order.
@@ -157,6 +179,16 @@ type DestinationRule struct {
 	// matches on nothing and must be catch_all.
 	Exits       []LinkKey `json:"exits,omitempty"`
 	SourceCIDRs []string  `json:"source_cidrs,omitempty"`
+	// SourceCountries are codes of DestinationPolicy.Countries, sorted. The
+	// SOURCE SET of a rule is the union of those countries' ranges and
+	// SourceCIDRs. Only s rules have either of these two fields, and only an
+	// agent that declared CapabilitySourceCountries may be sent them.
+	SourceCountries []string `json:"source_countries,omitempty"`
+	// SourceNot turns the rule round: it matches a source NOT in the source set
+	// ("refuse everything not from here"), so an address family the set has no
+	// range of is wholly outside it. It needs a non-empty set, since negating
+	// nothing is every source. A source that is unknown stays unknown.
+	SourceNot bool `json:"source_not,omitempty"`
 	// Domains entries carry a prefix: domain:, full:, keyword: or regexp:.
 	//
 	// DOMAINS, CIDRS AND PRIVATE ARE ALTERNATIVES: a rule matches when the
@@ -345,6 +377,10 @@ func ValidateDestinationPolicy(policy *DestinationPolicy) error {
 	if len(encoded) > MaxPolicyBytes {
 		return fmt.Errorf("policy is %d bytes, maximum is %d", len(encoded), MaxPolicyBytes)
 	}
+	// After the size bound, which is what bounds the decoding this does.
+	if err := validateCountries(policy); err != nil {
+		return err
+	}
 
 	if err := validateKeys("exempt", policy.Exempt, SubjectKey.RowID); err != nil {
 		return err
@@ -450,6 +486,9 @@ func validatePolicyTotals(policy *DestinationPolicy) error {
 		subjects += len(rule.Subjects)
 		inbounds += len(rule.Inbounds)
 	}
+	if len(policy.Countries) > MaxPolicyCountries {
+		return fmt.Errorf("policy has %d countries, maximum is %d", len(policy.Countries), MaxPolicyCountries)
+	}
 	for _, limit := range []struct {
 		name       string
 		have, most int
@@ -489,11 +528,11 @@ func validateRule(rule DestinationRule) error {
 		if rule.Action == RuleAllow {
 			return fmt.Errorf("a source rule is block or observe, not allow")
 		}
-		if len(rule.SourceCIDRs) == 0 {
-			return fmt.Errorf("a source rule needs source_cidrs")
+		if len(rule.SourceCIDRs) == 0 && len(rule.SourceCountries) == 0 {
+			return fmt.Errorf("a source rule needs source_cidrs or source_countries")
 		}
 		if hasMatch || len(rule.Subjects) > 0 || rule.CatchAll || len(rule.Exits) > 0 {
-			return fmt.Errorf("a source rule carries source_cidrs and optional inbounds only")
+			return fmt.Errorf("a source rule carries its source fields and optional inbounds only")
 		}
 	case 'g':
 		if len(rule.Inbounds) > 0 {
@@ -525,6 +564,9 @@ func validateRule(rule DestinationRule) error {
 	if id.kind != 's' && len(rule.SourceCIDRs) > 0 {
 		return fmt.Errorf("source_cidrs appear only on source rules")
 	}
+	if id.kind != 's' && (len(rule.SourceCountries) > 0 || rule.SourceNot) {
+		return fmt.Errorf("source_countries and source_not appear only on source rules")
+	}
 
 	// A rule that matches on nothing would match every connection. That is
 	// legitimate only when it says so, and only for a named set of subjects:
@@ -537,7 +579,7 @@ func validateRule(rule DestinationRule) error {
 		if len(rule.Subjects) == 0 {
 			return fmt.Errorf("a catch-all rule needs subjects")
 		}
-	} else if !hasMatch && len(rule.SourceCIDRs) == 0 {
+	} else if !hasMatch && len(rule.SourceCIDRs) == 0 && len(rule.SourceCountries) == 0 {
 		return fmt.Errorf("a rule with no match field must be catch_all")
 	}
 
@@ -551,6 +593,10 @@ func validateRule(rule DestinationRule) error {
 		return err
 	}
 	if err := validateCIDRList("source_cidrs", rule.SourceCIDRs); err != nil {
+		return err
+	}
+	// Whether a code is in the table, and is a code at all, is validateCountries'.
+	if err := validateSortedUnique("source_countries", rule.SourceCountries); err != nil {
 		return err
 	}
 	if err := validateCIDRList("cidrs", rule.CIDRs); err != nil {

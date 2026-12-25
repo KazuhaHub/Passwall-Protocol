@@ -52,6 +52,12 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: GOWORK=off go test ./protocol -run '^$' -fuzz '^FuzzValidateDestinationPolicy$' -fuzztime 60s
 
+      # The packed country table: a byte format of its own inside the policy,
+      # with one accepted spelling per set of addresses.
+      - name: fuzz UnpackCountryRanges
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: GOWORK=off go test ./protocol -run '^$' -fuzz '^FuzzUnpackCountryRanges$' -fuzztime 60s
+
       - name: fuzz ValidatePolicyStatus
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: GOWORK=off go test ./protocol -run '^$' -fuzz '^FuzzValidatePolicyStatus$' -fuzztime 60s

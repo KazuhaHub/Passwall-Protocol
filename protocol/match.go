@@ -62,7 +62,7 @@ type MatchInput struct {
 	// Exit is where the connection leaves: LocalExit or a link. "" = unknown:
 	// rules with Exits are untestable. MatchRouted fills it from the Transit.
 	Exit    LinkKey
-	Source  string // client IP; "" = unknown: SourceCIDRs rules are untestable
+	Source  string // client IP; "" = unknown: rules over the source are untestable
 	Target  string // hostname or IP literal
 	Port    uint16 // 0 = unknown: rules with Ports are untestable
 	Network string // "tcp" | "udp" | "" (unknown)
@@ -178,8 +178,16 @@ type MatchStep struct {
 	// Builtin is set on the step of a node-internal rule, whose RuleID is "".
 	Builtin MatchBuiltin
 	Result  MatchStepResult
-	Entry   string // the matching Domains/CIDRs/SourceCIDRs entry, when hit
+	// Entry is what matched, when hit: the Domains, CIDRs or SourceCIDRs entry,
+	// "geoip:<code>" for a source found in one of SourceCountries, or
+	// MatchEntrySourceNotInSet for a SourceNot rule.
+	Entry string
 }
+
+// MatchEntrySourceNotInSet is MatchStep.Entry for a hit by a SourceNot rule.
+// There is no entry to name, since what matched is that none of them did. It
+// cannot be mistaken for a CIDR or a country entry.
+const MatchEntrySourceNotInSet = "source:not_in_set"
 
 // MatchResult is the outcome.
 type MatchResult struct {
@@ -243,6 +251,7 @@ func MatchDestination(policy *DestinationPolicy, in MatchInput) MatchResult {
 	}
 	target := newMatchTarget(in.Target)
 	res := newResolution(policy, in)
+	countries := &countryTables{table: policy.Countries}
 	exemptDone := len(policy.Exempt) == 0
 	builtinDone := !hasBlockDomains(policy)
 	finished := false
@@ -305,7 +314,7 @@ func MatchDestination(policy *DestinationPolicy, in MatchInput) MatchResult {
 		// give, so it never hits (rather than terminating with an invented one).
 		outcome, entry, ipNote := StepMiss, "", MatchNote("")
 		if known {
-			outcome, entry, ipNote = matchRule(rule, in, target, res)
+			outcome, entry, ipNote = matchRule(rule, in, target, res, countries)
 		}
 		if ipNote != "" && outcome != StepHit && !finished && !noted {
 			result.Notes = append(result.Notes, ipNote)
@@ -428,7 +437,7 @@ func newMatchTarget(raw string) matchTarget {
 //
 // ipNote is the note owed when the rule's IP alternatives were evaluated on a
 // hostname and the rule did not hit, or "" when there is none.
-func matchRule(rule DestinationRule, in MatchInput, target matchTarget, res resolution) (outcome MatchStepResult, entry string, ipNote MatchNote) {
+func matchRule(rule DestinationRule, in MatchInput, target matchTarget, res resolution, countries *countryTables) (outcome MatchStepResult, entry string, ipNote MatchNote) {
 	untestable := false
 	if len(rule.Subjects) > 0 && (in.Subject == "" || !containsKey(rule.Subjects, in.Subject)) {
 		return StepMiss, "", ipNote
@@ -447,13 +456,13 @@ func matchRule(rule DestinationRule, in MatchInput, target matchTarget, res reso
 			return StepMiss, "", ipNote
 		}
 	}
-	if len(rule.SourceCIDRs) > 0 {
-		source, _, ok := parseAddress(in.Source)
-		if !ok {
-			untestable = true
-		} else if matched := firstPrefix(rule.SourceCIDRs, source); matched == "" {
+	if len(rule.SourceCIDRs) > 0 || len(rule.SourceCountries) > 0 || rule.SourceNot {
+		switch outcome, matched := matchSource(rule, in.Source, countries); outcome {
+		case StepMiss:
 			return StepMiss, "", ipNote
-		} else {
+		case StepUntestable:
+			untestable = true
+		default:
 			entry = matched
 		}
 	}
@@ -500,6 +509,74 @@ func matchRule(rule DestinationRule, in MatchInput, target matchTarget, res reso
 		return StepUntestable, "", ipNote
 	}
 	return StepHit, entry, ipNote
+}
+
+// matchSource evaluates a rule's source set, SourceNot included.
+//
+// A country whose ranges cannot be read (not in the table, or not decodable: a
+// policy that does not validate) leaves the set partly unknown. A source found
+// in the rest of it is still in it; one that is not may or may not be, and is
+// untestable rather than a miss, which under SourceNot would invent a refusal.
+func matchSource(rule DestinationRule, raw string, countries *countryTables) (MatchStepResult, string) {
+	source, _, ok := parseAddress(raw)
+	if !ok {
+		return StepUntestable, ""
+	}
+	found, unreadable := firstPrefix(rule.SourceCIDRs, source), false
+	for _, code := range rule.SourceCountries {
+		if found != "" {
+			break
+		}
+		if prefixes, ok := countries.ranges(code); !ok {
+			unreadable = true
+		} else if containsSorted(prefixes, source) {
+			found = "geoip:" + code
+		}
+	}
+	switch {
+	case found == "" && unreadable:
+		return StepUntestable, ""
+	case rule.SourceNot && found == "":
+		return StepHit, MatchEntrySourceNotInSet
+	case rule.SourceNot || found == "":
+		return StepMiss, ""
+	}
+	return StepHit, found
+}
+
+// countryTables decodes a policy's country table on demand, each country at most
+// once per evaluation however many rules name it: a table is up to hundreds of
+// thousands of prefixes.
+type countryTables struct {
+	table   []CountryRanges
+	decoded map[string][]netip.Prefix // nil value: unreadable
+}
+
+func (c *countryTables) ranges(code string) ([]netip.Prefix, bool) {
+	prefixes, seen := c.decoded[code]
+	if !seen {
+		for _, country := range c.table {
+			if country.Code == code {
+				prefixes, _ = UnpackCountryRanges(country.Ranges)
+				break
+			}
+		}
+		if c.decoded == nil {
+			c.decoded = map[string][]netip.Prefix{}
+		}
+		c.decoded[code] = prefixes
+	}
+	// A readable table has at least one prefix.
+	return prefixes, prefixes != nil
+}
+
+// containsSorted is whether any of sorted, disjoint prefixes holds addr, which
+// can only be the last one starting at or before it.
+func containsSorted(prefixes []netip.Prefix, addr netip.Addr) bool {
+	index, found := slices.BinarySearchFunc(prefixes, addr, func(prefix netip.Prefix, addr netip.Addr) int {
+		return prefix.Addr().Compare(addr)
+	})
+	return found || index > 0 && prefixes[index-1].Contains(addr)
 }
 
 func containsListener(keys []ListenerKey, want ListenerKey) bool {

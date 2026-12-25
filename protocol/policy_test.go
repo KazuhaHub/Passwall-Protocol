@@ -407,6 +407,7 @@ func TestPolicyDigest(t *testing.T) {
 func FuzzValidateDestinationPolicy(fuzz *testing.F) {
 	seeds := []*DestinationPolicy{
 		validPolicy(),
+		countryPolicy(fuzz),
 		{Rules: []DestinationRule{}},
 		{Rules: []DestinationRule{{ID: "p1", Action: RuleBlock, Domains: []string{"regexp:^(a|b)+$"}}}},
 		{Rules: []DestinationRule{{ID: "p1", Action: RuleBlock, Ports: "1-65535", Network: "udp"}}},

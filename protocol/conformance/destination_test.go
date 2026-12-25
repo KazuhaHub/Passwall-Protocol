@@ -115,6 +115,13 @@ func TestDestinationMatchVectorsCoverTheSemantics(t *testing.T) {
 		"on_demand: an empty resolution misses and is engine dependent", "as_is: resolved addresses are ignored",
 		"exits: the exit is in the set", "exits: local is in the set", "exits: the exit is outside the set",
 		"exits: an unknown exit is untestable", "exits: a definite miss beats an unknown exit", "exits: a rule without exits ignores the exit",
+		"source country hit", "source country miss",
+		"negated country: a source outside is refused", "negated country: a source inside is let through",
+		"countries and cidrs are one set: the cidr", "countries and cidrs are one set: the country",
+		"negated cidrs only: outside is refused", "negated cidrs only: inside is let through",
+		"negated: an ipv4 source when the set has only ipv6 is refused", "negated: an ipv6 source when the set has only ipv4 is refused",
+		"an ipv4-mapped source is in its ipv4 country", "negated: an unknown source is untestable, not refused",
+		"source country with inbounds: a member", "negated source country, observe",
 		"default when nothing hits", "fields are anded", "port range", "network mismatch",
 	} {
 		if !have[name] {

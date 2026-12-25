@@ -121,6 +121,14 @@ const (
 	MaxPolicyRegexps     = 256
 	MaxPolicyCIDRs       = 20000
 	MaxPolicySourceCIDRs = 60000
+	// MaxPolicyCountries bounds DestinationPolicy.Countries: the number of
+	// assigned ISO 3166-1 alpha-2 codes, so a table can hold every country.
+	MaxPolicyCountries = 249
+	// MaxPolicyCountryRanges bounds the prefixes summed over that table. It is
+	// its own limit, far above MaxPolicySourceCIDRs, because a country is
+	// thousands of prefixes, a prefix here is a few packed bytes and not a
+	// string, and the table is carried once however many rules name it.
+	MaxPolicyCountryRanges = 400000
 	// MaxPolicySubjects bounds Subjects summed over every rule plus Exempt.
 	MaxPolicySubjects = 50000
 	MaxPolicyInbounds = 4096

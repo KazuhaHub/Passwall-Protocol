@@ -100,6 +100,18 @@ injected, sniffing that is off or `metadataOnly` is fine, and an inbound with
 an empty list, `fakedns` or `fakedns+others`) is insufficient (`route_only_resolve`). Xray's
 `domainStrategy` is router-wide, so one such inbound keeps the whole node AsIs.
 
+Source rules (`s*`) can name countries and be negated.
+`DestinationPolicy.Countries` is a table of `{code, ranges}` shared by the
+rules, `DestinationRule.SourceCountries` names codes of it, and
+`DestinationRule.SourceNot` matches a source outside the set (the named
+countries plus `source_cidrs`), so an address family the set has no range of is
+refused whole. The ranges are packed (`PackCountryRanges`,
+`UnpackCountryRanges`) with one spelling per set of addresses. All three fields
+may be sent only to an agent that declared **`policy.source.countries.v1`**,
+meaning it applies them on every engine it runs: an older agent ignores them,
+and would read a negated rule as the plain one. It is not an upgrade capability.
+Unused, the fields are omitted and existing policy digests do not change.
+
 What is shared beyond the types: `ValidateDestinationPolicy`,
 `ValidatePolicyStatus`, `PolicyDigest`, `CheckXraySniffing` (can this inbound's
 sniffing supply what the policy needs), `MatchDestination` (a pure trace of
