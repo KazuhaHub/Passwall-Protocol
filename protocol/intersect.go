@@ -58,7 +58,7 @@ func (m DestinationMatcher) Outcome(in MatchInput) MatchStepResult {
 		mode = ResolveOnDemand
 	}
 	outcome, _, _ := matchRule(rule, MatchInput{Target: in.Target, Port: in.Port, Network: in.Network, Resolved: in.Resolved},
-		newMatchTarget(in.Target), newResolution(&DestinationPolicy{Resolve: mode}, in))
+		newMatchTarget(in.Target), newResolution(&DestinationPolicy{Resolve: mode}, in), nil)
 	return outcome
 }
 

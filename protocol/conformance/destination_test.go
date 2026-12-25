@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/KazuhaHub/passwall-protocol/protocol"
@@ -82,6 +83,57 @@ func TestDestinationMatchVectors(t *testing.T) {
 	}
 }
 
+// An agent from before the country fields (after a downgrade, offline, on a
+// stored policy) ignores what it does not know. A rule using them must then
+// have no source at all, which its validator refuses ("a source rule needs
+// source_cidrs"), and not a source that means something else.
+func TestSourceCountryVectorsAreRefusedByAnOldAgent(t *testing.T) {
+	// DestinationRule and DestinationPolicy as of v0.11.0.
+	type oldRule struct {
+		ID          string                 `json:"id"`
+		Action      protocol.RuleAction    `json:"action"`
+		Subjects    []protocol.SubjectKey  `json:"subjects,omitempty"`
+		Inbounds    []protocol.ListenerKey `json:"inbounds,omitempty"`
+		Exits       []protocol.LinkKey     `json:"exits,omitempty"`
+		SourceCIDRs []string               `json:"source_cidrs,omitempty"`
+		Domains     []string               `json:"domains,omitempty"`
+		CIDRs       []string               `json:"cidrs,omitempty"`
+		Ports       string                 `json:"ports,omitempty"`
+		Network     string                 `json:"network,omitempty"`
+		Protocols   []string               `json:"protocols,omitempty"`
+		Private     bool                   `json:"private,omitempty"`
+		CatchAll    bool                   `json:"catch_all,omitempty"`
+	}
+	checked := 0
+	for _, vector := range DestinationMatchVectors {
+		if vector.Policy == nil {
+			continue
+		}
+		encoded, err := json.Marshal(vector.Policy)
+		if err != nil {
+			t.Fatalf("%s: %v", vector.Name, err)
+		}
+		var old struct {
+			Rules []oldRule `json:"rules"`
+		}
+		if err := json.Unmarshal(encoded, &old); err != nil {
+			t.Fatalf("%s: %v", vector.Name, err)
+		}
+		for index, rule := range vector.Policy.Rules {
+			if len(rule.SourceCountries) == 0 && len(rule.SourceExtraCIDRs) == 0 && !rule.SourceNot {
+				continue
+			}
+			checked++
+			if got := old.Rules[index].SourceCIDRs; len(got) != 0 || old.Rules[index].ID[0] != 's' {
+				t.Errorf("%s: an old agent reads rule %s with source %v", vector.Name, rule.ID, got)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no vector uses the new source fields")
+	}
+}
+
 // Every bullet of the matching semantics must be covered by a vector. The
 // names are the checklist: a bullet with no vector is a behaviour the three
 // implementations are free to disagree on.
@@ -115,6 +167,13 @@ func TestDestinationMatchVectorsCoverTheSemantics(t *testing.T) {
 		"on_demand: an empty resolution misses and is engine dependent", "as_is: resolved addresses are ignored",
 		"exits: the exit is in the set", "exits: local is in the set", "exits: the exit is outside the set",
 		"exits: an unknown exit is untestable", "exits: a definite miss beats an unknown exit", "exits: a rule without exits ignores the exit",
+		"source country hit", "source country miss",
+		"negated country: a source outside is refused", "negated country: a source inside is let through",
+		"countries and cidrs are one set: the cidr", "countries and cidrs are one set: the country",
+		"negated cidrs only: outside is refused", "negated cidrs only: inside is let through",
+		"negated: an ipv4 source when the set has only ipv6 is refused", "negated: an ipv6 source when the set has only ipv4 is refused",
+		"an ipv4-mapped source is in its ipv4 country", "negated: an unknown source is untestable, not refused",
+		"source country with inbounds: a member", "negated source country, observe",
 		"default when nothing hits", "fields are anded", "port range", "network mismatch",
 	} {
 		if !have[name] {

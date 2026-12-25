@@ -1,6 +1,10 @@
 package conformance
 
-import "github.com/KazuhaHub/passwall-protocol/protocol"
+import (
+	"net/netip"
+
+	"github.com/KazuhaHub/passwall-protocol/protocol"
+)
 
 // SniffingVector is one (inbound sniffing object, need) -> verdict case for
 // protocol.CheckXraySniffing.
@@ -590,6 +594,97 @@ var DestinationMatchVectors = []DestinationMatchVector{
 		Input: protocol.MatchInput{Target: "10.1.1.1", Exit: "lnk_9"}, Verdict: "block", Terminated: "p1"},
 	{Name: "exits: the rule outside the set lets the next one decide", Policy: policyOf(blockCIDR10Exits, protocol.DestinationRule{ID: "p2", Action: protocol.RuleObserve, CIDRs: []string{"10.0.0.0/8"}}),
 		Input: protocol.MatchInput{Target: "10.1.1.1", Exit: "lnk_3"}, Verdict: "observe", Terminated: "p2"},
+
+	// --- source countries ------------------------------------------------------
+	// The source set is the countries' ranges plus source_extra_cidrs;
+	// source_not matches what is outside it. None of these rules carries
+	// source_cidrs, so an agent that knows none of the fields refuses them.
+	{Name: "source country hit", Policy: countriesOf(inCN),
+		Input: protocol.MatchInput{Target: "a.example", Source: "1.0.1.5"}, Verdict: "block", Terminated: "s1",
+		Steps: []protocol.MatchStep{hit("s1", "geoip:CN")}},
+	{Name: "source country miss", Policy: countriesOf(inCN),
+		Input: protocol.MatchInput{Target: "a.example", Source: "1.0.2.5"}, Verdict: "default",
+		Steps: []protocol.MatchStep{step("s1", "miss")}},
+	{Name: "negated country: a source outside is refused", Policy: countriesOf(outsideCN),
+		Input: protocol.MatchInput{Target: "a.example", Source: "8.8.8.8"}, Verdict: "block", Terminated: "s1",
+		Steps: []protocol.MatchStep{hit("s1", protocol.MatchEntrySourceNotInSet)}},
+	{Name: "negated country: a source inside is let through", Policy: countriesOf(outsideCN),
+		Input: protocol.MatchInput{Target: "a.example", Source: "2001:250::1"}, Verdict: "default",
+		Steps: []protocol.MatchStep{step("s1", "miss")}},
+	{Name: "countries and cidrs are one set: the cidr", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock,
+		SourceCountries: []string{"CN"}, SourceExtraCIDRs: []string{"203.0.113.0/24"}}),
+		Input: protocol.MatchInput{Target: "a.example", Source: "203.0.113.5"}, Verdict: "block", Terminated: "s1",
+		Steps: []protocol.MatchStep{hit("s1", "203.0.113.0/24")}},
+	{Name: "countries and cidrs are one set: the country", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock,
+		SourceCountries: []string{"CN"}, SourceExtraCIDRs: []string{"203.0.113.0/24"}}),
+		Input: protocol.MatchInput{Target: "a.example", Source: "1.0.1.5"}, Verdict: "block", Terminated: "s1",
+		Steps: []protocol.MatchStep{hit("s1", "geoip:CN")}},
+	{Name: "negated countries and cidrs: in the cidr is let through", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock,
+		SourceCountries: []string{"CN"}, SourceExtraCIDRs: []string{"203.0.113.0/24"}, SourceNot: true}),
+		Input: protocol.MatchInput{Target: "a.example", Source: "203.0.113.5"}, Verdict: "default"},
+	{Name: "negated cidrs only: outside is refused", Policy: policyOf(outsideCIDR),
+		Input: protocol.MatchInput{Target: "a.example", Source: "198.51.100.5"}, Verdict: "block", Terminated: "s1",
+		Steps: []protocol.MatchStep{hit("s1", protocol.MatchEntrySourceNotInSet)}},
+	{Name: "negated cidrs only: inside is let through", Policy: policyOf(outsideCIDR),
+		Input: protocol.MatchInput{Target: "a.example", Source: "203.0.113.5"}, Verdict: "default"},
+	// A set with no range of an address family holds none of its addresses, so
+	// negated it refuses them all.
+	{Name: "negated: an ipv4 source when the set has only ipv6 is refused", Policy: countriesOf(outsideV6),
+		Input: protocol.MatchInput{Target: "a.example", Source: "1.0.1.5"}, Verdict: "block", Terminated: "s1"},
+	{Name: "negated: an ipv6 source when the set has only ipv4 is refused", Policy: countriesOf(outsideV4),
+		Input: protocol.MatchInput{Target: "a.example", Source: "2001:250::1"}, Verdict: "block", Terminated: "s1"},
+	{Name: "an ipv4-mapped source is in its ipv4 country", Policy: countriesOf(inCN),
+		Input: protocol.MatchInput{Target: "a.example", Source: "::ffff:1.0.1.5"}, Verdict: "block", Terminated: "s1",
+		Steps: []protocol.MatchStep{hit("s1", "geoip:CN")}},
+	{Name: "negated: an ipv4-mapped source inside is let through", Policy: countriesOf(outsideCN),
+		Input: protocol.MatchInput{Target: "a.example", Source: "::ffff:1.0.1.5"}, Verdict: "default"},
+	{Name: "negated: an unknown source is untestable, not refused", Policy: countriesOf(outsideCN),
+		Input: protocol.MatchInput{Target: "a.example"}, Verdict: "default", Conditional: true,
+		Steps: []protocol.MatchStep{step("s1", "untestable")}},
+	{Name: "source country with inbounds: a member", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock,
+		SourceCountries: []string{"CN"}, SourceNot: true, Inbounds: []protocol.ListenerKey{lst1}}),
+		Input: protocol.MatchInput{Target: "a.example", Source: "8.8.8.8", Inbound: lst1}, Verdict: "block", Terminated: "s1"},
+	{Name: "source country with inbounds: another inbound", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock,
+		SourceCountries: []string{"CN"}, SourceNot: true, Inbounds: []protocol.ListenerKey{lst1}}),
+		Input: protocol.MatchInput{Target: "a.example", Source: "8.8.8.8", Inbound: lst2}, Verdict: "default"},
+	{Name: "negated source country, observe", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleObserve,
+		SourceCountries: []string{"CN"}, SourceNot: true}),
+		Input: protocol.MatchInput{Target: "a.example", Source: "8.8.8.8"}, Verdict: "observe", Terminated: "s1"},
+}
+
+var (
+	inCN        = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceCountries: []string{"CN"}}
+	outsideCN   = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceCountries: []string{"CN"}, SourceNot: true}
+	outsideCIDR = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceExtraCIDRs: []string{"203.0.113.0/24"}, SourceNot: true}
+	// VA holds only IPv4 here and AQ only IPv6, so the two family cases have a
+	// set with none of the other.
+	outsideV4 = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceCountries: []string{"VA"}, SourceNot: true}
+	outsideV6 = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceCountries: []string{"AQ"}, SourceNot: true}
+)
+
+// vectorCountries are made-up ranges under real codes: the codes a vector's
+// rules name pick the table entries, so that no vector carries an unused one.
+var vectorCountries = map[string][]string{
+	"AQ": {"2001:db8::/32"},
+	"CN": {"1.0.1.0/24", "2001:250::/31"},
+	"VA": {"192.0.2.0/24"},
+}
+
+// countriesOf is policyOf for a rule that names countries.
+func countriesOf(rule protocol.DestinationRule) *protocol.DestinationPolicy {
+	policy := policyOf(rule)
+	for _, code := range rule.SourceCountries {
+		var prefixes []netip.Prefix
+		for _, text := range vectorCountries[code] {
+			prefixes = append(prefixes, netip.MustParsePrefix(text))
+		}
+		packed, err := protocol.PackCountryRanges(prefixes)
+		if err != nil {
+			panic(err)
+		}
+		policy.Countries = append(policy.Countries, protocol.CountryRanges{Code: code, Ranges: packed})
+	}
+	return policy
 }
 
 var blockCIDR10Exits = protocol.DestinationRule{ID: "p1", Action: protocol.RuleBlock, CIDRs: []string{"10.0.0.0/8"}, Exits: []protocol.LinkKey{"lnk_4", protocol.LocalExit}}
