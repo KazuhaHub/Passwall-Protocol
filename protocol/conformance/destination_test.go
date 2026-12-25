@@ -1,6 +1,7 @@
 package conformance
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/KazuhaHub/passwall-protocol/protocol"
@@ -79,6 +80,57 @@ func TestDestinationMatchVectors(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An agent from before the country fields (after a downgrade, offline, on a
+// stored policy) ignores what it does not know. A rule using them must then
+// have no source at all, which its validator refuses ("a source rule needs
+// source_cidrs"), and not a source that means something else.
+func TestSourceCountryVectorsAreRefusedByAnOldAgent(t *testing.T) {
+	// DestinationRule and DestinationPolicy as of v0.11.0.
+	type oldRule struct {
+		ID          string                 `json:"id"`
+		Action      protocol.RuleAction    `json:"action"`
+		Subjects    []protocol.SubjectKey  `json:"subjects,omitempty"`
+		Inbounds    []protocol.ListenerKey `json:"inbounds,omitempty"`
+		Exits       []protocol.LinkKey     `json:"exits,omitempty"`
+		SourceCIDRs []string               `json:"source_cidrs,omitempty"`
+		Domains     []string               `json:"domains,omitempty"`
+		CIDRs       []string               `json:"cidrs,omitempty"`
+		Ports       string                 `json:"ports,omitempty"`
+		Network     string                 `json:"network,omitempty"`
+		Protocols   []string               `json:"protocols,omitempty"`
+		Private     bool                   `json:"private,omitempty"`
+		CatchAll    bool                   `json:"catch_all,omitempty"`
+	}
+	checked := 0
+	for _, vector := range DestinationMatchVectors {
+		if vector.Policy == nil {
+			continue
+		}
+		encoded, err := json.Marshal(vector.Policy)
+		if err != nil {
+			t.Fatalf("%s: %v", vector.Name, err)
+		}
+		var old struct {
+			Rules []oldRule `json:"rules"`
+		}
+		if err := json.Unmarshal(encoded, &old); err != nil {
+			t.Fatalf("%s: %v", vector.Name, err)
+		}
+		for index, rule := range vector.Policy.Rules {
+			if len(rule.SourceCountries) == 0 && len(rule.SourceExtraCIDRs) == 0 && !rule.SourceNot {
+				continue
+			}
+			checked++
+			if got := old.Rules[index].SourceCIDRs; len(got) != 0 || old.Rules[index].ID[0] != 's' {
+				t.Errorf("%s: an old agent reads rule %s with source %v", vector.Name, rule.ID, got)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no vector uses the new source fields")
 	}
 }
 

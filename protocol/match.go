@@ -178,7 +178,8 @@ type MatchStep struct {
 	// Builtin is set on the step of a node-internal rule, whose RuleID is "".
 	Builtin MatchBuiltin
 	Result  MatchStepResult
-	// Entry is what matched, when hit: the Domains, CIDRs or SourceCIDRs entry,
+	// Entry is what matched, when hit: the Domains, CIDRs, SourceCIDRs or
+	// SourceExtraCIDRs entry,
 	// "geoip:<code>" for a source found in one of SourceCountries, or
 	// MatchEntrySourceNotInSet for a SourceNot rule.
 	Entry string
@@ -456,7 +457,7 @@ func matchRule(rule DestinationRule, in MatchInput, target matchTarget, res reso
 			return StepMiss, "", ipNote
 		}
 	}
-	if len(rule.SourceCIDRs) > 0 || len(rule.SourceCountries) > 0 || rule.SourceNot {
+	if len(rule.SourceCIDRs) > 0 || usesSourceSet(rule) {
 		switch outcome, matched := matchSource(rule, in.Source, countries); outcome {
 		case StepMiss:
 			return StepMiss, "", ipNote
@@ -522,7 +523,11 @@ func matchSource(rule DestinationRule, raw string, countries *countryTables) (Ma
 	if !ok {
 		return StepUntestable, ""
 	}
+	// A valid rule has one of the two lists at most.
 	found, unreadable := firstPrefix(rule.SourceCIDRs, source), false
+	if found == "" {
+		found = firstPrefix(rule.SourceExtraCIDRs, source)
+	}
 	for _, code := range rule.SourceCountries {
 		if found != "" {
 			break

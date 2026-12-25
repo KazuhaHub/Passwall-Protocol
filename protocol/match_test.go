@@ -95,7 +95,7 @@ func FuzzMatchDestination(fuzz *testing.F) {
 	fuzz.Add([]byte(`{"policy":{"rules":[{"id":"p1","action":"block","domains":["domain:example.com"]}]},"input":{"target":"www.example.com"}}`))
 	fuzz.Add([]byte(`{"policy":{"rules":[{"id":"s1","action":"block","source_cidrs":["203.0.113.0/24"]},{"id":"p1","action":"allow","private":true,"ports":"1-5"}],"exempt":["usr_1"]},"input":{"subject":"usr_1","source":"203.0.113.1","target":"[::1]","port":3,"network":"TCP"}}`))
 	// A readable country and an unreadable one.
-	fuzz.Add([]byte(`{"policy":{"rules":[{"id":"s1","action":"block","source_countries":["CN","ZZ"],"source_not":true}],"countries":[{"code":"CN","ranges":"AAAAAQgK"},{"code":"ZZ","ranges":"x"}]},"input":{"source":"10.0.0.1","target":"a"}}`))
+	fuzz.Add([]byte(`{"policy":{"rules":[{"id":"s1","action":"block","source_countries":["CN","ZZ"],"source_extra_cidrs":["192.0.2.0/24"],"source_not":true}],"countries":[{"code":"CN","ranges":"AAAAAQgK"},{"code":"ZZ","ranges":"x"}]},"input":{"source":"10.0.0.1","target":"a"}}`))
 	fuzz.Add([]byte(`{"policy":{"rules":[{"id":"zz","action":"x","domains":["regexp:(","keyword:"],"cidrs":["x"],"ports":"9-1"}]},"input":{"target":" 010.1.1.1. "}}`))
 	fuzz.Fuzz(func(t *testing.T, body []byte) {
 		var doc struct {

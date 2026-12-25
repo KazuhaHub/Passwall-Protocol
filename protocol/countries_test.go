@@ -158,8 +158,8 @@ func countryPolicy(t testing.TB) *DestinationPolicy {
 	return &DestinationPolicy{
 		Rules: []DestinationRule{
 			{ID: "s1", Action: RuleBlock, SourceCountries: []string{"CN", "US"}, SourceNot: true},
-			{ID: "s2", Action: RuleBlock, SourceCountries: []string{"CN"}, SourceCIDRs: []string{"203.0.113.0/24"}},
-			{ID: "s3", Action: RuleObserve, SourceCIDRs: []string{"198.51.100.0/24"}, SourceNot: true},
+			{ID: "s2", Action: RuleBlock, SourceCountries: []string{"CN"}, SourceExtraCIDRs: []string{"203.0.113.0/24"}},
+			{ID: "s3", Action: RuleObserve, SourceExtraCIDRs: []string{"198.51.100.0/24"}, SourceNot: true},
 		},
 		Countries: []CountryRanges{
 			{Code: "CN", Ranges: mustPack(t, "1.0.1.0/24", "2001:250::/31")},
@@ -178,7 +178,34 @@ func TestValidateDestinationPolicyCountries(t *testing.T) {
 	if err := ValidateDestinationPolicy(mixed); err != nil {
 		t.Fatalf("countries only, with inbounds: %v", err)
 	}
+	all := countryPolicy(t)
+	all.Rules[0].SourceExtraCIDRs = []string{"2001:db8::/32", "203.0.113.0/24"}
+	if err := ValidateDestinationPolicy(all); err != nil {
+		t.Fatalf("negated countries and extra cidrs: %v", err)
+	}
+	cidrs := []string{"192.0.2.0/24"}
 	for name, mutate := range map[string]func(p *DestinationPolicy){
+		// An old agent ignores the new fields, so a rule that uses one must
+		// leave it no source to read: it then refuses the rule.
+		"source_cidrs with countries":     func(p *DestinationPolicy) { p.Rules[1].SourceCIDRs = cidrs },
+		"source_cidrs with source_not":    func(p *DestinationPolicy) { p.Rules[2].SourceCIDRs = cidrs },
+		"source_cidrs with extra and not": func(p *DestinationPolicy) { p.Rules[2].SourceExtraCIDRs, p.Rules[2].SourceCIDRs = cidrs, cidrs },
+		"negated source_cidrs only":       func(p *DestinationPolicy) { p.Rules[2].SourceExtraCIDRs, p.Rules[2].SourceCIDRs = nil, cidrs },
+		"source_cidrs with extra only": func(p *DestinationPolicy) {
+			p.Rules[2].SourceNot, p.Rules[2].SourceCIDRs = false, cidrs
+		},
+		// Without countries or source_not it is an old-style rule.
+		"extra cidrs alone":   func(p *DestinationPolicy) { p.Rules[2].SourceNot = false },
+		"extra not canonical": func(p *DestinationPolicy) { p.Rules[2].SourceExtraCIDRs = []string{"192.0.2.1/24"} },
+		"extra unsorted":      func(p *DestinationPolicy) { p.Rules[2].SourceExtraCIDRs = []string{"198.51.100.0/24", "192.0.2.0/24"} },
+		"extra duplicate":     func(p *DestinationPolicy) { p.Rules[2].SourceExtraCIDRs = []string{"192.0.2.0/24", "192.0.2.0/24"} },
+		"extra ipv4-mapped":   func(p *DestinationPolicy) { p.Rules[2].SourceExtraCIDRs = []string{"::ffff:192.0.2.0/120"} },
+		"extra cidrs on p rule": func(p *DestinationPolicy) {
+			p.Rules = append(p.Rules, DestinationRule{ID: "p1", Action: RuleObserve, Ports: "25", SourceExtraCIDRs: cidrs})
+		},
+		"extra cidrs on g rule": func(p *DestinationPolicy) {
+			p.Rules = slices.Insert(p.Rules, 2, DestinationRule{ID: "g1", Action: RuleBlock, Subjects: []SubjectKey{"usr_1"}, CatchAll: true, SourceExtraCIDRs: cidrs})
+		},
 		"table unsorted":  func(p *DestinationPolicy) { slices.Reverse(p.Countries) },
 		"table duplicate": func(p *DestinationPolicy) { p.Countries = append(p.Countries, p.Countries[1]) },
 		"code lowercase": func(p *DestinationPolicy) {
@@ -201,7 +228,7 @@ func TestValidateDestinationPolicyCountries(t *testing.T) {
 		"table with no rules":  func(p *DestinationPolicy) { p.Rules = []DestinationRule{} },
 		"rule codes unsorted":  func(p *DestinationPolicy) { p.Rules[0].SourceCountries = []string{"US", "CN"} },
 		"rule codes duplicate": func(p *DestinationPolicy) { p.Rules[0].SourceCountries = []string{"CN", "CN", "US"} },
-		"source_not alone":     func(p *DestinationPolicy) { p.Rules[2].SourceCIDRs = nil },
+		"source_not alone":     func(p *DestinationPolicy) { p.Rules[2].SourceExtraCIDRs = nil },
 		"countries on p rule": func(p *DestinationPolicy) {
 			p.Rules = append(p.Rules, DestinationRule{ID: "p1", Action: RuleObserve, Ports: "25", SourceCountries: []string{"CN"}})
 		},
@@ -279,6 +306,21 @@ func TestCountryLimits(t *testing.T) {
 			t.Fatal("packed over the limit")
 		}
 	})
+	t.Run("source cidrs and extra cidrs are summed", func(t *testing.T) {
+		half := MaxPolicySourceCIDRs / 2
+		p := &DestinationPolicy{Rules: []DestinationRule{
+			{ID: "s1", Action: RuleBlock, SourceCIDRs: sortedV4(half)},
+			{ID: "s2", Action: RuleBlock, SourceExtraCIDRs: sortedV4(half), SourceNot: true},
+		}}
+		if err := ValidateDestinationPolicy(p); err != nil {
+			t.Fatalf("rejected exactly the limit: %v", err)
+		}
+		p.Rules[1].SourceExtraCIDRs = sortedV4(half + 1)
+		err := ValidateDestinationPolicy(p)
+		if err == nil || !strings.Contains(err.Error(), "source cidrs") {
+			t.Fatalf("one over the limit: %v", err)
+		}
+	})
 	t.Run("countries", func(t *testing.T) {
 		var table []CountryRanges
 		for i := 0; i <= MaxPolicyCountries; i++ {
@@ -298,7 +340,7 @@ func TestDigest_CountriesUnusedUnchanged(t *testing.T) {
 	p := validPolicy()
 	p.Countries = []CountryRanges{}
 	encoded := string(mustMarshal(t, p))
-	for _, field := range []string{"countries", "source_countries", "source_not"} {
+	for _, field := range []string{"countries", "source_countries", "source_extra_cidrs", "source_not"} {
 		if strings.Contains(encoded, field) {
 			t.Fatalf("%s is encoded when unused: %s", field, encoded)
 		}
@@ -310,7 +352,7 @@ func TestDigest_CountriesUnusedUnchanged(t *testing.T) {
 	}
 	used := countryPolicy(t)
 	encoded = string(mustMarshal(t, used))
-	for _, field := range []string{`"countries":[{"code":"CN","ranges":"`, `"source_countries":["CN","US"]`, `"source_not":true`} {
+	for _, field := range []string{`"countries":[{"code":"CN","ranges":"`, `"source_countries":["CN","US"]`, `"source_not":true`, `"source_extra_cidrs":["203.0.113.0/24"]`} {
 		if !strings.Contains(encoded, field) {
 			t.Fatalf("%s is not encoded: %s", field, encoded)
 		}
@@ -330,7 +372,7 @@ func TestMatchDestinationCountries(t *testing.T) {
 		rule.ID, rule.Action = "s1", RuleBlock
 		return &DestinationPolicy{Rules: []DestinationRule{rule}, Countries: countryPolicy(t).Countries}
 	}
-	in := one(DestinationRule{SourceCountries: []string{"CN", "US"}, SourceCIDRs: []string{"1.0.1.0/28"}})
+	in := one(DestinationRule{SourceCountries: []string{"CN", "US"}, SourceExtraCIDRs: []string{"1.0.1.0/28"}})
 	not := one(DestinationRule{SourceCountries: []string{"CN", "US"}, SourceNot: true})
 	broken := one(DestinationRule{SourceCountries: []string{"CN", "ZZ"}})
 	brokenNot := one(DestinationRule{SourceCountries: []string{"CN", "ZZ"}, SourceNot: true})

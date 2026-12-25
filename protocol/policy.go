@@ -49,16 +49,21 @@ const CapabilityDestinationGroups = "policy.destination.groups.v1"
 // not an upgrade capability.
 const CapabilityDestinationResolve = "policy.destination.resolve.v1"
 
-// CapabilitySourceCountries says the agent enforces DestinationPolicy.Countries,
-// DestinationRule.SourceCountries and DestinationRule.SourceNot on EVERY engine
-// it runs: an agent that declares it applies them on Xray and on sing-box alike,
-// or refuses the policy.
+// CapabilitySourceCountries says the agent enforces DestinationPolicy.Countries
+// and DestinationRule.SourceCountries, SourceExtraCIDRs and SourceNot on EVERY
+// engine it runs: an agent that declares it applies them on Xray and on sing-box
+// alike, or refuses the policy.
 //
-// IT GATES SENDING, AND THE GATE IS MANDATORY. An agent ignores a field it does
-// not know, so an agent without this capability would read a country rule as an
-// s rule with no source, and a negated CIDR rule as the plain one, which refuses
-// exactly the sources the operator meant to admit. ValidateDestinationPolicy
-// cannot see capabilities.
+// IT GATES SENDING, AND THE GATE IS MANDATORY. An agent without this capability
+// does not know the fields. ValidateDestinationPolicy cannot see capabilities.
+//
+// THE GATE IS NOT THE ONLY GUARD, which is why SourceExtraCIDRs is a field of
+// its own. An agent can hold a policy it was never sent: it is downgraded and
+// starts offline on the stored one. It drops the fields it does not know, so a
+// rule that used them and SourceCIDRs would be read as a different rule; a
+// negated one would refuse exactly the sources the operator meant to admit and
+// let in everyone else. A rule using them therefore never carries SourceCIDRs,
+// and the old agent finds an s rule with no source and refuses the policy.
 //
 // It is meaningful only alongside CapabilityDestinationPolicy, and like it it is
 // not an upgrade capability.
@@ -156,8 +161,8 @@ type DestinationPolicy struct {
 }
 
 // DestinationRule is one rule. Fields are ANDed; within a group that has
-// several alternatives (SourceCountries/SourceCIDRs, or Domains/CIDRs/Private)
-// they are ORed.
+// several alternatives (the source set, or Domains/CIDRs/Private) they are
+// ORed.
 type DestinationRule struct {
 	// ID is p<id>[x<k>], g<gid>[x<k>] or s<n>; see rulePhase for what the
 	// prefix means for evaluation order.
@@ -177,17 +182,27 @@ type DestinationRule struct {
 	// to an agent that declared CapabilityTransitRoute. It is ANDed with the
 	// other fields and is not a matcher: a rule with nothing but Exits still
 	// matches on nothing and must be catch_all.
-	Exits       []LinkKey `json:"exits,omitempty"`
-	SourceCIDRs []string  `json:"source_cidrs,omitempty"`
+	Exits []LinkKey `json:"exits,omitempty"`
+	// SourceCIDRs is the whole source set of a plain s rule. It never appears
+	// with SourceCountries, SourceExtraCIDRs or SourceNot; see
+	// CapabilitySourceCountries for why.
+	SourceCIDRs []string `json:"source_cidrs,omitempty"`
 	// SourceCountries are codes of DestinationPolicy.Countries, sorted. The
-	// SOURCE SET of a rule is the union of those countries' ranges and
-	// SourceCIDRs. Only s rules have either of these two fields, and only an
-	// agent that declared CapabilitySourceCountries may be sent them.
+	// SOURCE SET of a rule that uses it is the union of those countries' ranges
+	// and SourceExtraCIDRs. Only s rules have it, and only an agent that
+	// declared CapabilitySourceCountries may be sent it.
 	SourceCountries []string `json:"source_countries,omitempty"`
+	// SourceExtraCIDRs are addresses in the source set beside SourceCountries,
+	// or the whole set of a SourceNot rule with no countries. Written as
+	// SourceCIDRs is. It needs one of those two: a plain set of addresses is
+	// SourceCIDRs, so that one set has one spelling. Same rules and capability
+	// as SourceCountries.
+	SourceExtraCIDRs []string `json:"source_extra_cidrs,omitempty"`
 	// SourceNot turns the rule round: it matches a source NOT in the source set
 	// ("refuse everything not from here"), so an address family the set has no
-	// range of is wholly outside it. It needs a non-empty set, since negating
-	// nothing is every source. A source that is unknown stays unknown.
+	// range of is wholly outside it. It needs SourceCountries or
+	// SourceExtraCIDRs, since negating nothing is every source. A source that is
+	// unknown stays unknown. Same rules and capability as SourceCountries.
 	SourceNot bool `json:"source_not,omitempty"`
 	// Domains entries carry a prefix: domain:, full:, keyword: or regexp:.
 	//
@@ -482,7 +497,7 @@ func validatePolicyTotals(policy *DestinationPolicy) error {
 			}
 		}
 		cidrs += len(rule.CIDRs)
-		sources += len(rule.SourceCIDRs)
+		sources += len(rule.SourceCIDRs) + len(rule.SourceExtraCIDRs)
 		subjects += len(rule.Subjects)
 		inbounds += len(rule.Inbounds)
 	}
@@ -528,8 +543,17 @@ func validateRule(rule DestinationRule) error {
 		if rule.Action == RuleAllow {
 			return fmt.Errorf("a source rule is block or observe, not allow")
 		}
-		if len(rule.SourceCIDRs) == 0 && len(rule.SourceCountries) == 0 {
-			return fmt.Errorf("a source rule needs source_cidrs or source_countries")
+		switch {
+		case !usesSourceSet(rule):
+			if len(rule.SourceCIDRs) == 0 {
+				return fmt.Errorf("a source rule needs source_cidrs or source_countries")
+			}
+		case len(rule.SourceCIDRs) > 0:
+			return fmt.Errorf("source_cidrs cannot be combined with source_countries, source_extra_cidrs or source_not; use source_extra_cidrs")
+		case len(rule.SourceCountries) == 0 && len(rule.SourceExtraCIDRs) == 0:
+			return fmt.Errorf("source_not needs source_countries or source_extra_cidrs")
+		case len(rule.SourceCountries) == 0 && !rule.SourceNot:
+			return fmt.Errorf("source_extra_cidrs needs source_countries or source_not; a plain set is source_cidrs")
 		}
 		if hasMatch || len(rule.Subjects) > 0 || rule.CatchAll || len(rule.Exits) > 0 {
 			return fmt.Errorf("a source rule carries its source fields and optional inbounds only")
@@ -564,8 +588,8 @@ func validateRule(rule DestinationRule) error {
 	if id.kind != 's' && len(rule.SourceCIDRs) > 0 {
 		return fmt.Errorf("source_cidrs appear only on source rules")
 	}
-	if id.kind != 's' && (len(rule.SourceCountries) > 0 || rule.SourceNot) {
-		return fmt.Errorf("source_countries and source_not appear only on source rules")
+	if id.kind != 's' && usesSourceSet(rule) {
+		return fmt.Errorf("source_countries, source_extra_cidrs and source_not appear only on source rules")
 	}
 
 	// A rule that matches on nothing would match every connection. That is
@@ -579,7 +603,7 @@ func validateRule(rule DestinationRule) error {
 		if len(rule.Subjects) == 0 {
 			return fmt.Errorf("a catch-all rule needs subjects")
 		}
-	} else if !hasMatch && len(rule.SourceCIDRs) == 0 && len(rule.SourceCountries) == 0 {
+	} else if !hasMatch && len(rule.SourceCIDRs) == 0 && !usesSourceSet(rule) {
 		return fmt.Errorf("a rule with no match field must be catch_all")
 	}
 
@@ -597,6 +621,9 @@ func validateRule(rule DestinationRule) error {
 	}
 	// Whether a code is in the table, and is a code at all, is validateCountries'.
 	if err := validateSortedUnique("source_countries", rule.SourceCountries); err != nil {
+		return err
+	}
+	if err := validateCIDRList("source_extra_cidrs", rule.SourceExtraCIDRs); err != nil {
 		return err
 	}
 	if err := validateCIDRList("cidrs", rule.CIDRs); err != nil {
@@ -637,6 +664,12 @@ func validateRule(rule DestinationRule) error {
 		return fmt.Errorf("protocols and domains cannot share a rule")
 	}
 	return nil
+}
+
+// usesSourceSet is whether a rule uses any of the fields an agent without
+// CapabilitySourceCountries does not know.
+func usesSourceSet(rule DestinationRule) bool {
+	return len(rule.SourceCountries) > 0 || len(rule.SourceExtraCIDRs) > 0 || rule.SourceNot
 }
 
 // validateExits: canonical sorted unique, each LocalExit or a link key. Whether

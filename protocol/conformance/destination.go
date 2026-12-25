@@ -596,8 +596,9 @@ var DestinationMatchVectors = []DestinationMatchVector{
 		Input: protocol.MatchInput{Target: "10.1.1.1", Exit: "lnk_3"}, Verdict: "observe", Terminated: "p2"},
 
 	// --- source countries ------------------------------------------------------
-	// The source set is the countries' ranges plus source_cidrs; source_not
-	// matches what is outside it.
+	// The source set is the countries' ranges plus source_extra_cidrs;
+	// source_not matches what is outside it. None of these rules carries
+	// source_cidrs, so an agent that knows none of the fields refuses them.
 	{Name: "source country hit", Policy: countriesOf(inCN),
 		Input: protocol.MatchInput{Target: "a.example", Source: "1.0.1.5"}, Verdict: "block", Terminated: "s1",
 		Steps: []protocol.MatchStep{hit("s1", "geoip:CN")}},
@@ -611,15 +612,15 @@ var DestinationMatchVectors = []DestinationMatchVector{
 		Input: protocol.MatchInput{Target: "a.example", Source: "2001:250::1"}, Verdict: "default",
 		Steps: []protocol.MatchStep{step("s1", "miss")}},
 	{Name: "countries and cidrs are one set: the cidr", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock,
-		SourceCountries: []string{"CN"}, SourceCIDRs: []string{"203.0.113.0/24"}}),
+		SourceCountries: []string{"CN"}, SourceExtraCIDRs: []string{"203.0.113.0/24"}}),
 		Input: protocol.MatchInput{Target: "a.example", Source: "203.0.113.5"}, Verdict: "block", Terminated: "s1",
 		Steps: []protocol.MatchStep{hit("s1", "203.0.113.0/24")}},
 	{Name: "countries and cidrs are one set: the country", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock,
-		SourceCountries: []string{"CN"}, SourceCIDRs: []string{"203.0.113.0/24"}}),
+		SourceCountries: []string{"CN"}, SourceExtraCIDRs: []string{"203.0.113.0/24"}}),
 		Input: protocol.MatchInput{Target: "a.example", Source: "1.0.1.5"}, Verdict: "block", Terminated: "s1",
 		Steps: []protocol.MatchStep{hit("s1", "geoip:CN")}},
 	{Name: "negated countries and cidrs: in the cidr is let through", Policy: countriesOf(protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock,
-		SourceCountries: []string{"CN"}, SourceCIDRs: []string{"203.0.113.0/24"}, SourceNot: true}),
+		SourceCountries: []string{"CN"}, SourceExtraCIDRs: []string{"203.0.113.0/24"}, SourceNot: true}),
 		Input: protocol.MatchInput{Target: "a.example", Source: "203.0.113.5"}, Verdict: "default"},
 	{Name: "negated cidrs only: outside is refused", Policy: policyOf(outsideCIDR),
 		Input: protocol.MatchInput{Target: "a.example", Source: "198.51.100.5"}, Verdict: "block", Terminated: "s1",
@@ -654,7 +655,7 @@ var DestinationMatchVectors = []DestinationMatchVector{
 var (
 	inCN        = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceCountries: []string{"CN"}}
 	outsideCN   = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceCountries: []string{"CN"}, SourceNot: true}
-	outsideCIDR = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceCIDRs: []string{"203.0.113.0/24"}, SourceNot: true}
+	outsideCIDR = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceExtraCIDRs: []string{"203.0.113.0/24"}, SourceNot: true}
 	// VA holds only IPv4 here and AQ only IPv6, so the two family cases have a
 	// set with none of the other.
 	outsideV4 = protocol.DestinationRule{ID: "s1", Action: protocol.RuleBlock, SourceCountries: []string{"VA"}, SourceNot: true}
